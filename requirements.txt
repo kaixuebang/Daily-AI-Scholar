@@ -1,0 +1,18 @@
+streamlit>=1.37
+APScheduler>=3.11.0
+pytz>=2024.1
+
+requests>=2.32
+python-dotenv>=1.0.1
+
+# Gemini
+google-genai>=0.6.0
+
+# Gmail API OAuth + send
+google-api-python-client>=2.137.0
+google-auth>=2.33.0
+google-auth-oauthlib>=1.2.1
+google-auth-httplib2>=0.2.0
+
+# PDF utils
+pypdf>=5.0.0
