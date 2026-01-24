@@ -1,0 +1,171 @@
+version: "3.9"
+
+services:
+  # =============================================================================
+  # PostgreSQL with pgvector extension
+  # =============================================================================
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: knowledge-os-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-knowledge_os}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-knowledge_os_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-knowledge_os}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-knowledge_os} -d ${POSTGRES_DB:-knowledge_os}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - knowledge-os-network
+
+  # =============================================================================
+  # Redis for Celery message broker and caching
+  # =============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: knowledge-os-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - knowledge-os-network
+
+  # =============================================================================
+  # FastAPI Backend
+  # =============================================================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: knowledge-os-backend
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-knowledge_os}:${POSTGRES_PASSWORD:-knowledge_os_secret}@postgres:5432/${POSTGRES_DB:-knowledge_os}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - SEMANTIC_SCHOLAR_API_KEY=${SEMANTIC_SCHOLAR_API_KEY:-}
+      - GMAIL_USER=${GMAIL_USER:-}
+      - GMAIL_PASSWORD=${GMAIL_PASSWORD:-}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+    volumes:
+      - ./backend/app:/code/app:ro
+      - uploads_data:/code/uploads
+      - summaries_data:/code/summaries
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - knowledge-os-network
+
+  # =============================================================================
+  # Celery Worker for async tasks
+  # =============================================================================
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: knowledge-os-celery-worker
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=2 -Q default,pdf,ai
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-knowledge_os}:${POSTGRES_PASSWORD:-knowledge_os_secret}@postgres:5432/${POSTGRES_DB:-knowledge_os}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - SEMANTIC_SCHOLAR_API_KEY=${SEMANTIC_SCHOLAR_API_KEY:-}
+    volumes:
+      - ./backend/app:/code/app:ro
+      - uploads_data:/code/uploads
+      - summaries_data:/code/summaries
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - knowledge-os-network
+
+  # =============================================================================
+  # Celery Beat for scheduled tasks
+  # =============================================================================
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: knowledge-os-celery-beat
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app beat --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-knowledge_os}:${POSTGRES_PASSWORD:-knowledge_os_secret}@postgres:5432/${POSTGRES_DB:-knowledge_os}
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+    depends_on:
+      - celery-worker
+    networks:
+      - knowledge-os-network
+
+  # =============================================================================
+  # Next.js Frontend
+  # =============================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: knowledge-os-frontend
+    restart: unless-stopped
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+      - NODE_ENV=production
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - knowledge-os-network
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  knowledge-os-network:
+    driver: bridge
+
+# =============================================================================
+# Volumes
+# =============================================================================
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  uploads_data:
+    driver: local
+  summaries_data:
+    driver: local
